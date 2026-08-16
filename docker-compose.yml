@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: netpulse-db
+    environment:
+      POSTGRES_USER: netpulse
+      POSTGRES_PASSWORD: netpulsepassword
+      POSTGRES_DB: netpulse_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - netpulse-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: netpulse-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - netpulse-net
+
+  backend:
+    build: ./backend
+    container_name: netpulse-backend
+    ports:
+      - "5000:5000"
+    environment:
+      - PORT=5000
+      - DATABASE_URL=postgresql://netpulse:netpulsepassword@db:5432/netpulse_db
+      - REDIS_URL=redis://redis:6379
+      - JWT_SECRET=super-secret-netpulse-key-9988
+      - JWT_REFRESH_SECRET=super-secret-netpulse-refresh-key-7766
+    depends_on:
+      - db
+      - redis
+    networks:
+      - netpulse-net
+
+  frontend:
+    build: ./frontend
+    container_name: netpulse-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - netpulse-net
+
+volumes:
+  pgdata:
+
+networks:
+  netpulse-net:
+    driver: bridge

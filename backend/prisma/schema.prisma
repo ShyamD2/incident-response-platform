@@ -1,0 +1,265 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id                 String             @id @default(uuid())
+  email              String             @unique
+  passwordHash       String
+  firstName          String
+  lastName           String
+  role               String             @default("VIEWER") // "ADMIN", "ENGINEER", "NOC_OPERATOR", "VIEWER"
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  refreshTokens      RefreshToken[]
+  assignedDevices    Device[]           @relation("AssignedEngineer")
+  assignedIncidents   Incident[]         @relation("IncidentEngineer")
+  acknowledgedAlerts  Alert[]            @relation("AlertAcknowledger")
+  notifications      Notification[]
+  activityLogs       ActivityLog[]
+  timelineEvents     IncidentTimeline[]
+  comments           IncidentComment[]
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+model Site {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  location  String
+  devices   Device[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Device {
+  id                 String              @id @default(uuid())
+  hostname           String              @unique
+  ipAddress          String              @unique
+  deviceType         String              // "ROUTER", "SWITCH", "FIREWALL", "WIRELESS_CONTROLLER", "ACCESS_POINT", "SERVER"
+  vendor             String
+  model              String
+  location           String
+  siteId             String
+  site               Site                @relation(fields: [siteId], references: [id])
+  status             String              @default("HEALTHY") // "HEALTHY", "WARNING", "DOWN", "MAINTENANCE"
+  uptime             Float               @default(100.0)
+  lastResponseTime   Int                 @default(0)
+  assignedEngineerId String?
+  assignedEngineer   User?               @relation("AssignedEngineer", fields: [assignedEngineerId], references: [id])
+  monitoringInterval Int                 @default(10) // Seconds between checks
+
+  // Dependency Graph for Root Cause Analysis
+  parentDeviceId     String?
+  parentDevice       Device?             @relation("DeviceHierarchy", fields: [parentDeviceId], references: [id])
+  childDevices       Device[]            @relation("DeviceHierarchy")
+
+  // Real Monitoring Configurations
+  pingEnabled        Boolean             @default(true)
+  snmpEnabled        Boolean             @default(false)
+  snmpCommunity      String              @default("public")
+  tcpPortChecks      String              @default("") // Comma-separated ports e.g. "22,80,443"
+  httpUrlCheck       String              @default("") // E.g. "http://127.0.0.1:5000/health"
+  dnsCheckHost       String              @default("") // E.g. "google.com"
+
+  // NetPulse Monitoring Agent Details
+  agentToken         String?             @unique
+  agentLastSeen      DateTime?
+
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  metrics            DeviceMetric[]
+  alerts             Alert[]
+  incidents          IncidentDevice[]
+  maintenanceWindows MaintenanceWindow[]
+  linksAsSource      DeviceLink[]        @relation("SourceDevice")
+  linksAsTarget      DeviceLink[]        @relation("TargetDevice")
+}
+
+model DeviceLink {
+  id              String   @id @default(uuid())
+  sourceId        String
+  targetId        String
+  sourceDevice    Device   @relation("SourceDevice", fields: [sourceId], references: [id], onDelete: Cascade)
+  targetDevice    Device   @relation("TargetDevice", fields: [targetId], references: [id], onDelete: Cascade)
+  sourceInterface String
+  targetInterface String
+  bandwidth       Float    // in bps (e.g. 1000000000 = 1G)
+  utilization     Float    // current utilization in bps
+  type            String   // "WAN", "LAN", "REDUNDANT"
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([sourceId, targetId, sourceInterface, targetInterface])
+}
+
+model DeviceMetric {
+  id                   String   @id @default(uuid())
+  deviceId             String
+  device               Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  timestamp            DateTime @default(now())
+  cpuUtilization       Float
+  memoryUtilization    Float
+  diskUtilization      Float    @default(0.0)
+  interfaceUtilization Float
+  packetLoss           Float
+  latency              Float
+  status               String
+
+  // Agent Specific Metrics
+  agentBandwidthIn     Float    @default(0.0)
+  agentBandwidthOut    Float    @default(0.0)
+  agentActiveProcesses String   @default("[]") // JSON String
+  agentInterfaces      String   @default("[]") // JSON String
+
+  @@index([deviceId, timestamp])
+}
+
+model Alert {
+  id                 String      @id @default(uuid())
+  severity           String      // "CRITICAL", "HIGH", "MEDIUM", "LOW"
+  deviceId           String
+  device             Device      @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  timestamp          DateTime    @default(now())
+  description        String
+  status             String      @default("ACTIVE") // "ACTIVE", "ACKNOWLEDGED", "RESOLVED", "SUPPRESSED"
+  acknowledgedById   String?
+  acknowledgedBy     User?       @relation("AlertAcknowledger", fields: [acknowledgedById], references: [id])
+  escalationLevel    Int         @default(1)
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+  incidentId         String?
+  incident           Incident?   @relation(fields: [incidentId], references: [id])
+
+  @@index([deviceId])
+}
+
+model Incident {
+  id                 String             @id @default(uuid())
+  incidentId         String             @unique // INC-0001
+  status             String             @default("OPEN") // "OPEN", "INVESTIGATING", "IDENTIFIED", "FIX_IN_PROGRESS", "MONITORING", "RESOLVED", "CLOSED"
+  rootCauseDeviceId  String?
+  rootCauseDetails   String?
+  impactedServices   String             @default("") // Comma-separated list
+  assignedEngineerId String?
+  assignedEngineer   User?              @relation("IncidentEngineer", fields: [assignedEngineerId], references: [id])
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  resolvedAt         DateTime?
+  closedAt           DateTime?
+
+  // Relations
+  devices            IncidentDevice[]
+  alerts             Alert[]
+  timeline           IncidentTimeline[]
+  comments           IncidentComment[]
+
+  // SLA Tracking
+  slaPolicyId        String?
+  slaPolicy          SlaPolicy?         @relation(fields: [slaPolicyId], references: [id])
+  slaBreachAck       Boolean            @default(false)
+  slaBreachResolve   Boolean            @default(false)
+}
+
+model IncidentDevice {
+  id         String   @id @default(uuid())
+  incidentId String
+  deviceId   String
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  device     Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([incidentId, deviceId])
+}
+
+model IncidentTimeline {
+  id          String   @id @default(uuid())
+  incidentId  String
+  incident    Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  timestamp   DateTime @default(now())
+  description String
+  actionType  String   // "CREATION", "STATUS_CHANGE", "ASSIGNMENT", "COMMENT", "RECOVERY", "RESOLVED", "SLA_BREACH"
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  createdAt   DateTime @default(now())
+}
+
+model IncidentComment {
+  id         String   @id @default(uuid())
+  incidentId String
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment    String
+  createdAt  DateTime @default(now())
+}
+
+model MaintenanceWindow {
+  id        String   @id @default(uuid())
+  deviceId  String
+  device    Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  name      String
+  startTime DateTime
+  endTime   DateTime
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model SlaPolicy {
+  id               String     @id @default(uuid())
+  name             String     @unique
+  severity         String     // "CRITICAL", "HIGH", "MEDIUM", "LOW"
+  ackLimitSeconds  Int
+  resLimitSeconds  Int
+  incidents        Incident[]
+  createdAt        DateTime   @default(now())
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   // "CRITICAL_ALERT", "INCIDENT_ASSIGNMENT", "SLA_BREACH", "DEVICE_RECOVERY"
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, read])
+}
+
+model ActivityLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String
+  module    String
+  details   String?
+  ipAddress String?
+  createdAt DateTime @default(now())
+}
+
+model AlertRule {
+  id         String   @id @default(uuid())
+  name       String
+  deviceType String   // "ROUTER", "SWITCH", "FIREWALL", "WIRELESS_CONTROLLER", "ACCESS_POINT", "SERVER"
+  metricName String   // "cpu", "memory", "disk", "latency", "packetLoss"
+  operator   String   // "GT", "LT", "EQ"
+  threshold  Float
+  severity   String   // "CRITICAL", "HIGH", "MEDIUM", "LOW"
+  duration   Int      // breach duration in seconds before triggering
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
