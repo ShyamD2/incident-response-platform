@@ -111,3 +111,18 @@ To test agent-based server monitoring:
    $env:NETPULSE_AGENT_TOKEN="agent-token-hq-srv-01"; npx ts-node src/netpulse-agent.ts
    ```
 3. Open the **`hq-prod-srv-01`** device page in the frontend to observe live process lists, interface stats, and disk utilization streamed from the agent.
+
+
+## Incident Response Architecture & SOAR Workflow
+
+```mermaid
+flowchart TD
+    A[CloudWatch / GuardDuty / SIEM Alerts] --> B[Alert Ingestion Pipeline]
+    B --> C{Severity & Threat Triage}
+    C -->|Critical / Active Threat| D[Automated Containment Engine]
+    C -->|Medium / Informational| E[Analyst Triage & Investigation Runbook]
+    D --> F[Revoke IAM Credentials / Quarantine Security Group]
+    E --> G[SecOps Incident Cockpit]
+    F --> H[Immutable Forensic Manifest & Evidence Export]
+    G --> H
+```
